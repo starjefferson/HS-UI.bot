@@ -707,6 +707,7 @@ export function runDetection(
         measuredMoveTarget,
         minimumRR,
         candleData,
+        entryTime: lastClosedBreakout.time + breakoutTFMs,
         onDiagnostic: diagnostic => logTargetDiagnostic(symbol, diagnostic)
     });
     const tp = target?.tp;

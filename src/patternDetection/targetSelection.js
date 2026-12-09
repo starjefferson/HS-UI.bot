@@ -5,6 +5,7 @@ export function selectTakeProfit({
     measuredMoveTarget,
     minimumRR,
     candleData,
+    entryTime,
     onDiagnostic
 }) {
     const risk = side === "buy" ? entryPrice - stopLoss : stopLoss - entryPrice;
@@ -51,24 +52,24 @@ export function selectTakeProfit({
         entryPrice,
         stopLoss,
         measuredMoveTarget,
-        minimumRR,
-        candleData
+        candleData,
+        entryTime
     });
 
-    if (barrier?.beforeMinimumRR) {
+    if (barrier && barrier.rewardRisk < minimumRR) {
         onDiagnostic?.({
             timeframe: barrier.timeframe,
             price: measuredMoveTarget,
-            tp: barrier.price,
-            rr: barrier.rr,
-            actualRR: barrier.rr,
+            tp: barrier.targetPrice,
+            rr: barrier.rewardRisk,
+            actualRR: barrier.rewardRisk,
             selected: false,
-            reason: `significant ${side === "buy" ? "resistance" : "support"} ${barrier.price} is before minimum RR ${minimumRR}`
+            reason: `buffered ${side === "buy" ? "resistance" : "support"} target ${barrier.targetPrice} gives ${barrier.rewardRisk.toFixed(2)}R, below minimum RR ${minimumRR}`
         });
         return null;
     }
 
-    const tp = barrier?.capped ? barrier.price : measuredMoveTarget;
+    const tp = barrier ? barrier.targetPrice : measuredMoveTarget;
     const actualRR = (side === "buy" ? tp - entryPrice : entryPrice - tp) / risk;
 
     onDiagnostic?.({
@@ -78,8 +79,8 @@ export function selectTakeProfit({
         rr: actualRR,
         actualRR,
         selected: true,
-        detail: barrier?.capped
-            ? `capped at significant ${side === "buy" ? "resistance" : "support"} ${barrier.price}`
+        detail: barrier
+            ? `buffered before significant ${side === "buy" ? "resistance" : "support"} ${barrier.price}`
             : null
     });
 
@@ -87,9 +88,9 @@ export function selectTakeProfit({
         tp,
         rr: actualRR,
         actualRR,
-        source: barrier?.capped ? "significant barrier" : "measured move",
-        timeframe: barrier?.capped ? barrier.timeframe : null,
-        level: barrier?.capped ? barrier.price : measuredMoveTarget
+        source: barrier ? "significant barrier" : "measured move",
+        timeframe: barrier?.timeframe ?? null,
+        level: barrier?.price ?? measuredMoveTarget
     };
 }
 
@@ -98,37 +99,48 @@ function findSignificantBarrier({
     entryPrice,
     stopLoss,
     measuredMoveTarget,
-    minimumRR,
-    candleData
+    candleData,
+    entryTime
 }) {
-    if (!candleData) return null;
+    if (!candleData || !Number.isFinite(entryTime)) return null;
 
     const risk = side === "buy" ? entryPrice - stopLoss : stopLoss - entryPrice;
     if (!(risk > 0) || !Number.isFinite(risk)) return null;
 
-    const clusterTolerance = getClusterTolerance(candleData["1D"]);
     const timeframeConfig = {
-        "1W": { radius: 2, score: 3 },
-        "1D": { radius: 3, score: 2 },
-        "4H": { radius: 4, score: 1 }
+        "1W": { radius: 2, milliseconds: 7 * 24 * 60 * 60 * 1000 },
+        "1D": { radius: 3, milliseconds: 24 * 60 * 60 * 1000 },
+        "4H": { radius: 4, milliseconds: 4 * 60 * 60 * 1000 }
     };
 
     const candidates = [];
     for (const [timeframe, config] of Object.entries(timeframeConfig)) {
-        const candles = candleData[timeframe];
+        const candles = (candleData[timeframe] || []).filter(candle =>
+            Number.isFinite(candle.time) &&
+            candle.time + config.milliseconds <= entryTime
+        );
         if (!Array.isArray(candles) || candles.length < config.radius * 2 + 1) continue;
 
-        for (const pivot of findPivots(candles, config.radius, side)) {
+        const zoneWidth = calculateATR(candles) * 0.15;
+        if (!(zoneWidth > 0) || !Number.isFinite(zoneWidth)) continue;
+
+        for (const pivot of findPivots(candles, config.radius, side, zoneWidth)) {
+            if (pivot.broken || pivot.rejections === 0) continue;
             candidates.push({
                 timeframe,
                 price: pivot.price,
-                time: pivot.time,
-                baseScore: config.score,
-                touched: pivot.touched
+                zoneWidth,
+                rejections: pivot.rejections
             });
         }
     }
 
+    const dailyCandles = (candleData["1D"] || []).filter(candle =>
+        Number.isFinite(candle.time) &&
+        candle.time + timeframeConfig["1D"].milliseconds <= entryTime
+    );
+    const dailyZoneWidth = calculateATR(dailyCandles) * 0.15;
+    const clusterTolerance = dailyZoneWidth > 0 ? dailyZoneWidth : 0;
     const clusters = [];
     for (const candidate of candidates) {
         if (side === "buy") {
@@ -137,9 +149,9 @@ function findSignificantBarrier({
             continue;
         }
 
-        const existing = clusters.find(cluster =>
-            Math.abs(cluster.price - candidate.price) <= clusterTolerance
-        );
+        const existing = clusterTolerance > 0
+            ? clusters.find(cluster => Math.abs(cluster.price - candidate.price) <= clusterTolerance)
+            : null;
         if (existing) {
             existing.pivots.push(candidate);
             existing.price = existing.pivots
@@ -156,20 +168,34 @@ function findSignificantBarrier({
 
     const barriers = [];
     for (const cluster of clusters) {
-        let score = cluster.pivots.reduce((sum, pivot) => sum + pivot.baseScore, 0);
-        if (cluster.pivots.some(pivot => pivot.touched)) score += 1;
-        if (score < 3) continue;
+        const rejectionsByTimeframe = new Map();
+        for (const pivot of cluster.pivots) {
+            rejectionsByTimeframe.set(
+                pivot.timeframe,
+                Math.max(rejectionsByTimeframe.get(pivot.timeframe) || 0, pivot.rejections)
+            );
+        }
+        const totalRejections = [...rejectionsByTimeframe.values()]
+            .reduce((sum, rejections) => sum + rejections, 0);
+        const hasCrossTimeframeEvidence = rejectionsByTimeframe.size >= 2 && totalRejections >= 1;
+        const hasRepeatedRetests = totalRejections >= 2;
+        if (!hasCrossTimeframeEvidence && !hasRepeatedRetests) continue;
 
-        const rr = side === "buy"
-            ? (cluster.price - entryPrice) / risk
-            : (entryPrice - cluster.price) / risk;
-        if (!Number.isFinite(rr) || rr <= 0) continue;
+        const buffer = Math.max(...cluster.pivots.map(pivot => pivot.zoneWidth));
+        const targetPrice = side === "buy"
+            ? cluster.price - buffer
+            : cluster.price + buffer;
+        const rewardRisk = side === "buy"
+            ? (targetPrice - entryPrice) / risk
+            : (entryPrice - targetPrice) / risk;
+        if (!Number.isFinite(rewardRisk) || rewardRisk <= 0) continue;
 
         barriers.push({
             price: cluster.price,
-            rr,
-            timeframe: cluster.timeframes.join("+"),
-            score
+            targetPrice,
+            rewardRisk,
+            timeframe: [...rejectionsByTimeframe.keys()].join("+"),
+            rejections: totalRejections
         });
     }
 
@@ -177,14 +203,10 @@ function findSignificantBarrier({
     const nearest = barriers[0];
     if (!nearest) return null;
 
-    if (nearest.rr < minimumRR) {
-        return { ...nearest, beforeMinimumRR: true };
-    }
-
-    return { ...nearest, capped: true };
+    return nearest;
 }
 
-function findPivots(candles, radius, side) {
+function findPivots(candles, radius, side, zoneWidth) {
     const pivots = [];
     const limit = candles.length - radius;
 
@@ -206,38 +228,68 @@ function findPivots(candles, radius, side) {
                 .some(item => Number.isFinite(item.low) && item.low < pivotPrice)) continue;
         }
 
+        const laterCandles = candles.slice(0, index);
         pivots.push({
             price: pivotPrice,
-            time: candle.time,
-            touched: hasReactionAfterPivot(candles, index, pivotPrice, side)
+            broken: isPivotBroken(laterCandles, pivotPrice, zoneWidth, side),
+            rejections: countRejections(laterCandles, pivotPrice, zoneWidth, side)
         });
     }
 
     return pivots;
 }
 
-function hasReactionAfterPivot(candles, pivotIndex, pivotPrice, side) {
-    for (const candle of candles.slice(0, pivotIndex)) {
-        if (!Number.isFinite(candle.close)) continue;
-        if (side === "buy" && Number.isFinite(candle.high) &&
-            candle.high >= pivotPrice && candle.close < pivotPrice) return true;
-        if (side === "sell" && Number.isFinite(candle.low) &&
-            candle.low <= pivotPrice && candle.close > pivotPrice) return true;
-    }
-    return false;
+function isPivotBroken(candles, pivotPrice, zoneWidth, side) {
+    return candles.some(candle => side === "buy"
+        ? Number.isFinite(candle.close) && candle.close > pivotPrice + zoneWidth
+        : Number.isFinite(candle.close) && candle.close < pivotPrice - zoneWidth
+    );
 }
 
-function getClusterTolerance(candles) {
-    if (!Array.isArray(candles) || candles.length < 15) return 0;
+function countRejections(candles, pivotPrice, zoneWidth, side) {
+    let rejections = 0;
+    let readyForRetest = true;
 
-    const changes = [];
-    for (let index = 1; index < Math.min(candles.length, 15); index++) {
-        if (Number.isFinite(candles[index - 1].close) && Number.isFinite(candles[index].close)) {
-            changes.push(Math.abs(candles[index - 1].close - candles[index].close));
+    for (const candle of candles.slice().reverse()) {
+        if (!Number.isFinite(candle.close)) continue;
+
+        const touched = side === "buy"
+            ? Number.isFinite(candle.high) && candle.high >= pivotPrice - zoneWidth
+            : Number.isFinite(candle.low) && candle.low <= pivotPrice + zoneWidth;
+        const rejected = side === "buy"
+            ? touched && candle.close < pivotPrice
+            : touched && candle.close > pivotPrice;
+
+        if (rejected && readyForRetest) {
+            rejections++;
+            readyForRetest = false;
+        } else if (side === "buy"
+            ? candle.close < pivotPrice - zoneWidth
+            : candle.close > pivotPrice + zoneWidth
+        ) {
+            readyForRetest = true;
         }
     }
-    if (changes.length === 0) return 0;
 
-    const atr = changes.reduce((sum, change) => sum + change, 0) / changes.length;
-    return atr * 0.35;
+    return rejections;
+}
+
+function calculateATR(candles, period = 14) {
+    if (!Array.isArray(candles) || candles.length < period + 1) return NaN;
+
+    const trueRanges = [];
+    for (let index = 0; index < Math.min(period, candles.length - 1); index++) {
+        const candle = candles[index];
+        const previousClose = candles[index + 1]?.close;
+        if (![candle.high, candle.low, previousClose].every(Number.isFinite)) continue;
+        trueRanges.push(Math.max(
+            candle.high - candle.low,
+            Math.abs(candle.high - previousClose),
+            Math.abs(candle.low - previousClose)
+        ));
+    }
+
+    return trueRanges.length === 0
+        ? NaN
+        : trueRanges.reduce((sum, range) => sum + range, 0) / trueRanges.length;
 }
