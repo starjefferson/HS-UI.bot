@@ -1,5 +1,3 @@
-const FALLBACK_TARGET_RR = 2.2;
-
 export function selectTakeProfit({
     side,
     entryPrice,
@@ -34,28 +32,32 @@ export function selectTakeProfit({
         return null;
     }
 
-    const extended = measuredRR < minimumRR;
-    const fallbackRR = Math.max(minimumRR, FALLBACK_TARGET_RR);
-    const tp = extended
-        ? entryPrice + (side === "buy" ? 1 : -1) * risk * fallbackRR
-        : measuredMoveTarget;
-    const actualRR = (side === "buy" ? tp - entryPrice : entryPrice - tp) / risk;
+    if (measuredRR < minimumRR) {
+        onDiagnostic?.({
+            timeframe: null,
+            price: measuredMoveTarget,
+            tp: measuredMoveTarget,
+            rr: measuredRR,
+            actualRR: measuredRR,
+            selected: false,
+            reason: `measured-move RR ${measuredRR.toFixed(2)} is below minimum RR ${minimumRR}`
+        });
+        return null;
+    }
+
     onDiagnostic?.({
         timeframe: null,
         price: measuredMoveTarget,
-        tp,
-        rr: actualRR,
-        actualRR,
-        selected: true,
-        detail: extended
-            ? `set target from ${measuredRR.toFixed(2)}R move to ${fallbackRR}R fallback`
-            : null
+        tp: measuredMoveTarget,
+        rr: measuredRR,
+        actualRR: measuredRR,
+        selected: true
     });
 
     return {
-        tp,
-        rr: actualRR,
-        actualRR,
+        tp: measuredMoveTarget,
+        rr: measuredRR,
+        actualRR: measuredRR,
         source: "measured move",
         timeframe: null,
         level: measuredMoveTarget
