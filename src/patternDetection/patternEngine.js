@@ -706,6 +706,7 @@ export function runDetection(
         stopLoss,
         measuredMoveTarget,
         minimumRR,
+        candleData,
         onDiagnostic: diagnostic => logTargetDiagnostic(symbol, diagnostic)
     });
     const tp = target?.tp;
