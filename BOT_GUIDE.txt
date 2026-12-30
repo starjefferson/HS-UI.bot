@@ -1,67 +1,170 @@
-HS-BOT — RUNTIME FLOW
-=====================
+HS-BOT — RUNTIME AND OPERATIONS GUIDE
+=====================================
 
-This project is a Node.js trading bot that connects to a MetaTrader account
-through MetaApi. It has no web server, dashboard, or browser UI.
+OVERVIEW
+--------
+HS-Bot is a Node.js process that scans configured MetaTrader symbols through
+MetaApi, looks for Head & Shoulders (H&S) or inverted H&S setups, and can send
+orders to the connected trading account. It has no web dashboard.
 
-STARTUP
--------
-- `index.js` loads `.env.local` (or `.env`), validates risk-related settings,
-  and starts the initial trading scan.
-- `src/metaApi.js` creates and shares the MetaApi account and RPC connection.
-  Connection initialization and reconnects are serialized so simultaneous
-  candle fetches do not replace one another's connection.
-- The initial scan and scheduled hourly scans report failures and continue
-  scheduling the next cycle.
+Telegram is an optional notification destination. It does not create trades,
+change order levels, control risk, or send messages to the linked discussion
+group. The bot posts only to the configured broadcast channel.
 
-SCAN CYCLE
-----------
-1. The initial scan and hourly schedule read account equity and scan each
-   configured symbol for structure.
-2. Fetch W1, D1, H4, H1, and M15 candles for the structural scan.
-3. Require agreement from at least three of W1/D1/H4/H1 for a directional bias.
-4. Detect H&S structures on D1, H4, and H1. Reject conflicting directions.
-   If multiple same-direction structures qualify, the first neckline breakout
-   triggers the trade using that breakout structure's own right-shoulder stop
-   and measured-move target. Never mix levels across timeframes. Pattern pivots, invalidations,
-   swing zones, stop levels, and historical stop/target checks use candle closes;
-   intrabar wicks are ignored for strategy structure. Stops sit two configured
-   pips beyond the right-shoulder close; breakout confirmation also uses its
-   configured two-pip neckline buffer. If a preferred timeframe setup is
-   rejected after locking (for example, invalid RR or missed breakout history),
-   try the next available same-direction timeframe setup.    Same-direction structures on different timeframes are monitored concurrently;
-   the first confirmed neckline break uses only that structure's own levels.
-   Filter loose geometry: shoulder variation may not exceed 3.5 ATR; head
-   prominence must be at least 0.6 ATR and head-to-neckline depth at least
-   1.1 ATR. Retain up to 4 ATR of neckline slope for valid sloped structures.
-5. Confirm D1/H4 structure breakouts on H1 during the structural scan.
-6. A separate 15-minute monitor checks only locked, pending H1 structures,
-   replaying every newly closed M15 candle since its checkpoint against the
-   dynamically projected neckline. Crossings already present in available
-   candle history are also evaluated instead of being automatically discarded
-   as late entries. A retry or re-entry is allowed only while candle closes
-   remain on the breakout side of the neckline; any later close back across
-   the neckline invalidates that structure and prevents another entry.
-7. Before any order, refresh open positions and refuse execution if the account
-   already has five or more open trades. A failed position query also blocks
-   execution.
-8. Calculate the pattern's take-profit at the confirmed breakout candle close.
-   Keep a natural measured-move target unchanged whenever it meets the
-   configured minimum RR. If the natural move is below the minimum, extend the
-   target to at least 2.2R (or the configured minimum if it is higher), using
-   the breakout close and stop. Keep that target fixed; before order placement,
-   reject execution if the live quote no longer meets the configured minimum RR.
-   Do not cap or buffer naturally qualifying measured-move targets.
-   Higher-timeframe support/resistance zones do not override the pattern target. Apply
-   pattern fingerprinting, risk/reward, trade-frequency, correlation, and
-   gold-specific guards before order submission. Record successful trades in
-   `history.json`.
+KEY FILES
+---------
+- `index.js` loads configuration, schedules scans, applies pre-order checks,
+  places accepted trades through MetaApi, and triggers notifications.
+- `src/patternDetection/` contains the structure, breakout, and target logic.
+- `src/metaApi.js` connects to MetaApi and wraps read-only account/history
+  queries plus broker operations.
+- `src/risk/` contains the currency-correlation and Gold spread checks.
+- `src/utils/historyLogger.js` records bot trades in `history.json`.
+- `src/services/telegramNotifier.js` formats and sends Telegram messages.
+- `src/services/telegramCloseMonitor.js` checks MetaApi history for confirmed
+  closes of bot-recorded trades.
+- `pm2.ecosystem.config.cjs` describes the existing `hs-bot` PM2 process.
 
-OPERATIONS
-----------
-- Start directly with `npm start`.
-- Start under PM2 with `npm run start:prod`.
-- View bot logs with `npm run logs`; process configuration is in
-  `pm2.ecosystem.config.cjs`.
-- Configure MetaApi credentials in `.env.local` and keep that file private.
-- See `setup-guide.txt` for installation, environment settings, and deployment.
+CONFIGURATION AND SECRETS
+------------------------
+Create `.env.local` in the repository root (the same folder as `index.js`).
+At startup the bot loads `.env.local` if it exists; otherwise it loads `.env`.
+Existing process environment variables take precedence over dotenv values.
+Never commit or share either environment file.
+
+Required MetaApi settings:
+
+    METAAPI_TOKEN=your_metaapi_token
+    METAAPI_ACCOUNT_ID=your_metatrader_account_id
+
+Optional Telegram settings:
+
+    TELEGRAM_BOT_TOKEN=your_telegram_bot_token
+    TELEGRAM_CHANNEL_ID=-1001234567890
+    TELEGRAM_ENABLED=true
+
+The bot token identifies the Telegram bot (the sender). The channel ID names
+the private broadcast channel (the destination). Add that exact bot as an
+administrator of the broadcast channel and grant it permission to post. It
+does not need to be an administrator of the linked discussion group; Telegram
+handles discussion-group mirroring for channel posts.
+
+`TELEGRAM_ENABLED=false` disables alerts. Otherwise alerts are enabled when
+both Telegram credentials are present. Messages are plain text. Open alerts
+include pair, side, entry, SL, TP, R:R, timeframe/strategy, and UTC time. Close
+alerts include pair, side, exit, outcome, realized R/PnL, and UTC time.
+
+Before starting the trading process, a smoke test can send one test post. Run
+this from the repository root; it reads `.env.local` without printing the
+token:
+
+    node --input-type=module -e 'import dotenv from "dotenv"; dotenv.config({ path: ".env.local" }); const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), 7000); try { const response = await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/sendMessage`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chat_id: process.env.TELEGRAM_CHANNEL_ID, text: "HS-Bot Telegram smoke test" }), signal: controller.signal }); const result = await response.json(); if (!response.ok || !result.ok) throw new Error(`Telegram rejected the message (HTTP ${response.status}): ${result.description ?? "unknown error"}`); console.log("Channel post succeeded"); } finally { clearTimeout(timer); }'
+
+If PowerShell already has `TELEGRAM_CHANNEL_ID` set, dotenv will not replace
+it. In that terminal, set the intended ID explicitly before the smoke test:
+
+    $env:TELEGRAM_CHANNEL_ID = "-1001234567890"
+
+TRADING SCAN
+------------
+1. Startup loads environment settings, validates risk overrides, initializes
+   the recurring 15-minute check, begins an immediate market scan, and then
+   schedules further hourly scans.
+2. The bot fetches W1, D1, H4, H1, and M15 candle data for each configured
+   symbol. Trend direction is measured against a 20-candle simple moving
+   average on W1, D1, H4, and H1. At least three of those four directions must
+   agree; otherwise the symbol is skipped.
+3. Current structural detection scans D1 and H4. Each timeframe needs at
+   least 200 candles; when ADX is available and below 20, that timeframe is
+   skipped as consolidating.
+4. H&S geometry is formed from alternating candle-close pivots. The current
+   filters allow shoulder-price difference up to 2.8 ATR, neckline slope up to
+   4 ATR, head prominence of at least 0.75 ATR, and head-to-neckline depth of
+   at least 1.1 ATR. The right-shoulder stop uses the configured pip buffer.
+   Structures expire after 168 candles or are invalidated by a later close
+   through the head.
+5. D1 and H4 structures use closed H1 candles to confirm a neckline breakout.
+   A close must cross the sloped neckline by `BREAKOUT_BUFFER_PIPS`; the
+   default is 2 pips. The detector checks recent breakout history, rejects a
+   setup if the stop was already breached or the target was already reached,
+   and invalidates a setup if price closes back across the neckline after a
+   breakout. When both timeframes qualify, the earliest valid breakout is
+   used with that structure's own stop and target. A rejected timeframe can
+   fall through to the next available one.
+6. The target starts with the H&S measured move projected from the neckline
+   value at breakout. That measured move must meet the configured minimum R:R;
+   the bot does not extend an undersized target to a fixed R:R. For D1/H4
+   setups, prior completed W1, D1, and H4 candles are also checked for
+   unbroken, rejected pivot barriers between entry and the measured-move
+   target. Nearby levels are clustered using 0.15 of daily ATR. A qualifying
+   cluster needs repeated rejection evidence or evidence across timeframes;
+   the target is buffered by the largest pivot zone width in the cluster.
+   The nearest qualifying barrier is selected. If its buffered target falls
+   below minimum R:R, the setup is rejected. If no qualifying barrier exists,
+   the measured-move target is retained.
+7. Before submitting an order, the bot refreshes live positions and refuses
+   execution if it cannot verify them or if there are already five open
+   positions. The currency-correlation guard also rejects a candidate when
+   either of its currencies already appears in two or more open positions.
+   Risk sizing is based on account equity/balance and `RISK_PERCENT`.
+   MetaApi order placement rechecks the live quote and minimum R:R. XAUUSD is
+   additionally rejected if its live spread exceeds $0.50.
+8. A successful order is recorded in `history.json`. The trade-open Telegram
+   call is fire-and-forget with a 7-second HTTP timeout, so Telegram delivery
+   does not hold up the scan or order execution.
+
+1H / 15-MINUTE MONITORING NOTE
+------------------------------
+The source contains a 15-minute breakout monitor for armed 1H structures, but
+the current `runDetection` structural scan arms D1 and H4 structures only.
+Therefore that 1H monitor does not currently produce 1H-structure trades.
+This guide documents the code as it currently runs; it does not imply a
+strategy change.
+
+TRADE CLOSE ALERTS
+------------------
+The passive close monitor checks bot-recorded OPEN trades during scan cycles
+and queries MetaApi history for each recorded ticket. It sends a close alert
+only when the ticket maps unambiguously to a position, the position is no
+longer open, and deal volume confirms the position was fully closed. Partial
+closes are not reported as completed trades. Unclear exit reasons are labeled
+Unknown rather than guessed. PnL is reported in the account currency; realized
+R is calculated from the weighted exit price and the entry-to-stop distance.
+
+Close checks run with the existing 15-minute monitor and hourly scan. They are
+not instantaneous. They cover bot-recorded trades, not unrelated/manual
+positions. Telegram API calls have a 7-second timeout and errors are caught;
+MetaApi close-history checks have an 8-second caller timeout. Alerts are
+best-effort and are not stored in a durable retry queue.
+
+RUNNING AND OPERATIONS
+----------------------
+Run in the foreground from the repository root:
+
+    npm start
+
+Run under the existing PM2 configuration:
+
+    npm run start:prod
+    pm2 save
+    pm2 startup
+
+Useful commands:
+
+    pm2 list
+    npm run logs
+    npm run monitor
+    pm2 restart hs-bot
+    pm2 stop hs-bot
+
+Do not run a second foreground bot alongside the PM2 process; that would start
+another trading engine. Deploy the application files to the VPS, keep its
+`.env.local` private and untracked, then restart the existing `hs-bot` process.
+
+Run the test suite with:
+
+    npm test
+
+Read `setup-guide.txt` for installation and VPS setup details. Trading
+involves financial risk; verify the account, symbols, and risk settings before
+enabling a live account.

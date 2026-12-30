@@ -428,3 +428,40 @@ export async function getOpenPositionsForSafety() {
   }
   return positions;
 }
+
+/**
+ * Fetch a read-only position and deal snapshot for passive trade-close monitoring.
+ */
+export async function getTradeHistorySnapshot(ticketIds) {
+  const { connection } = await ensureSynced();
+  const [positions, ...ticketHistories] = await Promise.all([
+    connection.getPositions(),
+    ...ticketIds.filter(Boolean).map(async ticketId => {
+      const history = await connection.getHistoryOrdersByTicket(String(ticketId));
+      const orders = Array.isArray(history?.historyOrders) ? history.historyOrders : [];
+      const positionIds = [...new Set(
+        orders
+          .filter(order => String(order.id) === String(ticketId))
+          .map(order => order.positionId)
+          .filter(Boolean)
+          .map(String)
+      )];
+      const histories = await Promise.all(
+        positionIds.map(positionId => connection.getDealsByPosition(positionId))
+      );
+      return {
+        deals: histories.flatMap(item => Array.isArray(item?.deals) ? item.deals : []),
+        synchronizing: Boolean(history?.synchronizing) ||
+          histories.some(item => Boolean(item?.synchronizing))
+      };
+    })
+  ]);
+  if (!Array.isArray(positions)) {
+    throw new Error("MetaApi returned invalid position history data.");
+  }
+  return {
+    positions,
+    deals: ticketHistories.flatMap(item => item.deals),
+    synchronizing: ticketHistories.some(item => item.synchronizing)
+  };
+}

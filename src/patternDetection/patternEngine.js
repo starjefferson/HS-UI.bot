@@ -179,12 +179,12 @@ function buildHourlyBreakoutPattern(symbol, setup, candle, breakoutLevel, minimu
  * Enhanced Detection Hub
  *
  * Architecture:
- *  - STRUCTURAL DETECTION: 1H, 4H, and 1D candles. The H&S / IH&S shape is
- *    identified on these timeframes.
+ *  - STRUCTURAL DETECTION: 4H and 1D candles. The H&S / IH&S shape is
+ *    currently identified on these timeframes.
  *  - ENTRY TRIGGER (4H / 1D patterns): The first closed 1H candle clearing the
  *    far edge of the neckline region by the configured pip buffer.
- *  - ENTRY TRIGGER (1H patterns):      Uses 15m candles instead of 1H for the
- *    breakout check — all other rules remain identical.
+ *  - The 15m breakout helper supports 1H structures, but runDetection currently
+ *    arms 4H and 1D structures only.
  *
  * candleData shape expected:
  *  {

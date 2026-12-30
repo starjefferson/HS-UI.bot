@@ -13,6 +13,8 @@ import {
 import * as goldGuard from "./src/risk/goldGuard.js";
 import { canExecuteCorrelatedTrade } from "./src/risk/correlationGuard.js";
 import { logTradeOpen } from "./src/utils/historyLogger.js";
+import { notifyTradeOpen } from "./src/services/telegramNotifier.js";
+import { monitorClosedTrades } from "./src/services/telegramCloseMonitor.js";
 import { getFormattedSymbols } from "./src/utils/symbolHelper.js";
 import { config } from "./config.js";
 
@@ -206,6 +208,18 @@ async function executePatternTrade({ symbol, pattern, history, balance, currentP
         rr: rr.toFixed(2),
         executionTime
       });
+      void notifyTradeOpen({
+        tradeId: orderResult.contract_id === "FILLED" ? patternID : String(orderResult.contract_id),
+        symbol,
+        side: pattern.type,
+        entry: orderResult.entryPrice ?? currentPrice,
+        sl: pattern.sl,
+        tp: pattern.tp,
+        rr: rr.toFixed(2),
+        timeframe: pattern.structuralTF,
+        strategy: "H&S",
+        timestamp: executionTime
+      });
       history.push({ patternID, executionTime });
       processedPatterns.add(patternID);
       if (pattern.structuralTF === "1H") {
@@ -222,6 +236,7 @@ async function executePatternTrade({ symbol, pattern, history, balance, currentP
  * Central Scan Cycle for HotForex via MetaApi
  */
 async function runTradingCycle() {
+  monitorClosedTrades();
   console.log(`\n==================================================`);
   console.log(`🔍 [${new Date().toISOString()}] Starting HotForex (MetaApi) Market Scan...`);
   console.log(`==================================================`);
@@ -347,6 +362,7 @@ async function runTradingCycle() {
 }
 
 async function runBreakoutMonitoringCycle() {
+  monitorClosedTrades();
   const pendingStructures = getPendingHourlyStructures();
   if (pendingStructures.length === 0) return;
 

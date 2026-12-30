@@ -22,7 +22,7 @@
  *   // Fields added on close:
  *   closePrice?:   number,
  *   closeTime?:    string,   -- ISO 8601
- *   realizedPnL?:  number,   -- USD
+ *   realizedPnL?:  number,   -- account currency
  *   pipsGained?:   number,
  *   closeReason?:  "TAKE_PROFIT_HIT"|"STOP_LOSS_HIT"|"MANUAL_CLOSE"
  * }
@@ -146,9 +146,9 @@ export async function logTradeOpen(tradePayload) {
  * @param {Object} closeData
  * @param {number} closeData.closePrice  - Exit price
  * @param {string} [closeData.closeTime] - ISO 8601 close timestamp
- * @param {number} closeData.realizedPnL - Net profit/loss in USD
+ * @param {number} closeData.realizedPnL - Net profit/loss in account currency
  * @param {number} closeData.pipsGained  - Pips gained (negative = loss)
- * @param {"TAKE_PROFIT_HIT"|"STOP_LOSS_HIT"|"MANUAL_CLOSE"} closeData.closeReason
+ * @param {"TAKE_PROFIT_HIT"|"STOP_LOSS_HIT"|"MANUAL_CLOSE"|"UNKNOWN"} closeData.closeReason
  * @param {string} [patternID]           - Fallback patternID
  * @returns {Promise<boolean>}           - true if record was found and updated
  */
@@ -182,7 +182,7 @@ export async function logTradeClose(ticketId, closeData, patternID = null) {
       return false;
     }
 
-    const VALID_REASONS = new Set(["TAKE_PROFIT_HIT", "STOP_LOSS_HIT", "MANUAL_CLOSE"]);
+    const VALID_REASONS = new Set(["TAKE_PROFIT_HIT", "STOP_LOSS_HIT", "MANUAL_CLOSE", "UNKNOWN"]);
     const closeReason = VALID_REASONS.has(closeData.closeReason)
       ? closeData.closeReason
       : "MANUAL_CLOSE";
@@ -203,7 +203,7 @@ export async function logTradeClose(ticketId, closeData, patternID = null) {
     console.log(
       `[HISTORY LOGGER] Trade CLOSED logged | ` +
       `${record.symbol} | Ticket: ${record.ticketId} | ` +
-      `PnL: $${record.realizedPnL?.toFixed(2) ?? "N/A"} | ` +
+      `PnL: ${record.realizedPnL?.toFixed(2) ?? "N/A"} (account currency) | ` +
       `Reason: ${record.closeReason}`
     );
 

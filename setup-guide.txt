@@ -25,11 +25,16 @@ REQUIREMENTS AND CONFIGURATION
      RISK_PERCENT=1
      MIN_RR=2.5
      BREAKOUT_BUFFER_PIPS=2
+     TELEGRAM_BOT_TOKEN=your_telegram_bot_token
+     TELEGRAM_CHANNEL_ID=-1001234567890
+     TELEGRAM_ENABLED=true
 
    Set `BROKER_SYMBOL_SUFFIX` only if the symbols in the MetaTrader account
    actually use that suffix. Risk overrides are validated at startup; the
    configured maximum risk percentage and minimum RR are defined in
-   `config.js` and `index.js`.
+   `config.js` and `index.js`. Add the Telegram bot as an administrator of the
+   private broadcast channel with permission to post messages. The channel ID
+   should be its private chat ID, not the linked discussion group's ID.
 
 3. Confirm the MetaApi account ID is the intended HotForex/MetaTrader account
    and that it is deployed and connected before enabling live trading.
@@ -71,24 +76,42 @@ TRADING AND MONITORING
   `config.js`.
 - `RISK_PERCENT`, `MIN_RR`, and `BREAKOUT_BUFFER_PIPS` can be overridden through
   the environment, subject to startup validation.
-- Trend alignment is checked on W1, D1, H4, and H1. Structural patterns are
-  checked on D1, H4, and H1. When multiple same-direction patterns qualify,
-  the first neckline breakout triggers the trade using that timeframe's own
-  right-shoulder stop and measured-move target. Accepted timeframes are
-  monitored concurrently and levels are not mixed across timeframes.
-  Conflicting directions are rejected.
-- H1 structures use M15 candles for breakout confirmation; D1/H4 structures
-  use H1 candles.
-- Take-profit is calculated from the confirmed breakout candle close. Natural
-  measured-move targets that meet the configured minimum RR remain unchanged;
-  if the natural move is below minimum, the fallback target is at least 2.2R
-  (or the configured minimum when higher). The target stays fixed, and an order
-  is rejected if the live quote no longer meets the configured minimum RR.
+- Trend alignment is checked on W1, D1, H4, and H1. Current structural
+  detection scans D1 and H4. If both same-direction structures qualify, the
+  earliest confirmed neckline break uses that structure's own stop and target;
+  levels are not mixed between timeframes.
+- D1/H4 structures use closed H1 candles for breakout confirmation. The code
+  also contains an M15 breakout monitor for armed H1 structures, but current
+  structural detection does not arm H1 structures, so that path is not active.
+- The target begins with the measured move projected from the neckline at
+  breakout. It must meet the configured minimum RR; the bot does not extend an
+  undersized target to a fixed RR. For D1/H4 setups, qualifying prior W1/D1/H4
+  support or resistance pivots can move the target to a buffered barrier. If
+  that barrier does not meet minimum RR, the setup is rejected. Before order
+  placement, the live quote is checked against the minimum RR again.
 - Review scan output and verify the selected account, symbols, and position
   sizing before running with live funds. Trading involves financial risk.
 
 Trade records are written to `history.json`. PM2 logs are written under
 `logs/` as configured in `pm2.ecosystem.config.cjs`.
+
+To smoke-test Telegram before starting the trading process, run this from the
+repository root. It loads `.env.local` and posts one visible test message to
+the configured private broadcast channel:
+
+     node --input-type=module -e 'import dotenv from "dotenv"; dotenv.config({ path: ".env.local" }); const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), 7000); try { const response = await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/sendMessage`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chat_id: process.env.TELEGRAM_CHANNEL_ID, text: "HS-Bot Telegram smoke test" }), signal: controller.signal }); const result = await response.json(); if (!response.ok || !result.ok) throw new Error(`Telegram rejected the message (HTTP ${response.status}): ${result.description ?? "unknown error"}`); console.log("Channel post succeeded"); } finally { clearTimeout(timer); }'
+
+If PowerShell already has `TELEGRAM_CHANNEL_ID` set, it overrides the value
+loaded from `.env.local`. Set the intended ID in the current terminal before
+the test if necessary:
+
+     $env:TELEGRAM_CHANNEL_ID="-1001234567890"
+
+Use `TELEGRAM_ENABLED=false` to disable Telegram alerts without removing the
+credentials. Telegram messages go only to the channel; Telegram handles
+mirroring to a linked discussion group. Open notifications are best-effort and
+do not block order execution. Close checks use MetaApi history and are not
+instantaneous; see `BOT_GUIDE.txt` for their detection limits.
 
 
 SECURITY
