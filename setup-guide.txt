@@ -110,8 +110,9 @@ the test if necessary:
 Use `TELEGRAM_ENABLED=false` to disable Telegram alerts without removing the
 credentials. Telegram messages go only to the channel; Telegram handles
 mirroring to a linked discussion group. Open notifications are best-effort and
-do not block order execution. Close checks use MetaApi history and are not
-instantaneous; see `BOT_GUIDE.txt` for their detection limits.
+do not block order execution. Close checks use MetaApi history during startup
+and hourly scans, so an alert may be delayed by up to about an hour. See
+`BOT_GUIDE.txt` for their detection limits.
 
 
 SECURITY

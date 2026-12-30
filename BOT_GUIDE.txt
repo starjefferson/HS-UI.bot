@@ -131,11 +131,12 @@ closes are not reported as completed trades. Unclear exit reasons are labeled
 Unknown rather than guessed. PnL is reported in the account currency; realized
 R is calculated from the weighted exit price and the entry-to-stop distance.
 
-Close checks run with the existing 15-minute monitor and hourly scan. They are
-not instantaneous. They cover bot-recorded trades, not unrelated/manual
-positions. Telegram API calls have a 7-second timeout and errors are caught;
-MetaApi close-history checks have an 8-second caller timeout. Alerts are
-best-effort and are not stored in a durable retry queue.
+Close checks run at startup and during the hourly market scan, not during the
+15-minute breakout-monitor cycle. While the bot is running, a close alert may
+therefore be delayed by up to about an hour. They cover bot-recorded trades,
+not unrelated/manual positions. Telegram API calls have a 7-second timeout
+and errors are caught; MetaApi close-history checks have an 8-second caller
+timeout. Alerts are best-effort and are not stored in a durable retry queue.
 
 RUNNING AND OPERATIONS
 ----------------------

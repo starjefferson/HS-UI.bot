@@ -362,7 +362,6 @@ async function runTradingCycle() {
 }
 
 async function runBreakoutMonitoringCycle() {
-  monitorClosedTrades();
   const pendingStructures = getPendingHourlyStructures();
   if (pendingStructures.length === 0) return;
 
